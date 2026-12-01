@@ -296,10 +296,47 @@ int main(void)
                     // REVIEW THIS
                     float pulses = decode_float_big_endian(new_message->data);
 
+                    // Closed loop profile control
+
+                    if (rad_params.PROFILE_CLOSED_ENABLED && rad_params.MOTION_PROFILE_ENABLED) {
+
+                        // Setup the Hardware (Using your existing wrapper)
+						if (TMC_2590_CheckState(&tmc_2590_1) == TMC_2590_BUSY) {
+							TMC_2590_Stop(&tmc_2590_1);
+						}
+
+                        // Read the current angle so pulses acts as a relative step command
+                        if (AS5048A_ReadAngle(&as5048a_1) == AS5048A_OK) {
+
+                            PID_Update_RolloverCount(&pid_1);
+                            double delta_angle = (double)pulses * 360.0 / (double)STEPS_PER_REVOLUTION;
+                            double new_setpoint = pid_1.feedback_adj + delta_angle;
+
+
+                            PID_ChangeSetPoint(&pid_1, new_setpoint);
+
+                            // Reset variables now
+                            MX_PROFILER_RESET();
+                            current_direction = 0;
+
+                            uint16_t starting_speed = (uint16_t)fabsf(motion_profile.V_I);
+                            if (starting_speed < 20) {
+                                starting_speed = 20;
+                            }
+                            MOTION_PROFILE_Set_Speed(starting_speed);
+                            current_target_speed = starting_speed;
+                            last_tick = HAL_GetTick();
+
+                            rad_state = RAD_STATE_CLOSED_LOOP_CONTROL;
+
+
+                        }
+                    }
+
 
                     // Case profile enabled
 
-                    if (rad_params.MOTION_PROFILE_ENABLED) {
+                    else if (rad_params.MOTION_PROFILE_ENABLED) {
 
 						int32_t target_steps = (int32_t)(pulses * 4.0f);
 
@@ -375,10 +412,17 @@ int main(void)
                 	rad_params.SW_STOP_ENABLED = flags & (1 << 0);
                 	rad_params.WATCH_DOG_ENABLED = flags & (1 << 1);
                 	rad_params.MOTION_PROFILE_ENABLED = flags & (1 << 2);
+                    rad_params.PROFILE_CLOSED_ENABLED = flags & (1 << 3);
 
                 	// Change params based on if motion profile is enabled
 
-                	if (rad_params.MOTION_PROFILE_ENABLED) {
+                    if (rad_params.PROFILE_CLOSED_ENABLED && rad_params.MOTION_PROFILE_ENABLED) {
+                        rad_params.STEPPER_SPEED = 4000;
+                        rad_params.DRVCTRL_MRES = 0b0110;
+                        tmc_2590_1.Init.max_steps = 1000; // Placeholder
+                    }
+
+                    else if (rad_params.MOTION_PROFILE_ENABLED) {
                 		 rad_params.STEPPER_SPEED = 4000;  // todo fix hardcode, rn just * 4
                 		 rad_params.DRVCTRL_MRES = 0b0110; // Microstepping
                 		 tmc_2590_1.Init.max_steps = 4000;
@@ -392,7 +436,7 @@ int main(void)
                 	tmc_2590_1.ConfRegisters.DRVCTRL.mres = rad_params.DRVCTRL_MRES;
                 	TMC_2590_WriteConfRegisters(&tmc_2590_1);
 
-                	rad_status.flags = (rad_params.SW_STOP_ENABLED) | (rad_params.WATCH_DOG_ENABLED) | (rad_params.MOTION_PROFILE_ENABLED);
+                	rad_status.flags = (rad_params.SW_STOP_ENABLED) | (rad_params.WATCH_DOG_ENABLED) | (rad_params.MOTION_PROFILE_ENABLED) | (rad_params.PROFILE_CLOSED_ENABLED);
                 	break;
                 }
                 case GET_RAD_FLAGS:
