@@ -180,7 +180,10 @@ TMC_2590_StatusTypeDef TMC_2590_WriteConfRegisters(
 
 // move X steps
 TMC_2590_StatusTypeDef TMC_2590_MoveSteps(TMC_2590_HandleTypeDef *htmc2590,
-        int16_t steps);
+        int32_t steps);
+
+// Move continuous steps
+TMC_2590_StatusTypeDef TMC_2590_MoveContinuous(TMC_2590_HandleTypeDef *htmc2590, int8_t direction);
 
 void TMC_2590_Stop(TMC_2590_HandleTypeDef *htmc2590);
 
@@ -207,5 +210,8 @@ void __set_drvstatus_struct(TMC_2590_HandleTypeDef *htmc2590, uint8_t *status);
 
 HAL_StatusTypeDef __send_spi_packet(TMC_2590_HandleTypeDef *htmc2590,
         uint32_t SPImsg, uint8_t *SPI_read_bytes);
+
+DMA_HandleTypeDef* __get_step_dma(TMC_2590_HandleTypeDef *htmc2590);
+void TMC_2590_Set_DMA_Mode(TMC_2590_HandleTypeDef *htmc2590, uint32_t mode);
 
 #endif /* TMC_2590_INC_STM32F1XX_TMC_2590_H_ */

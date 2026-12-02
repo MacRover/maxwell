@@ -200,7 +200,7 @@ TMC_2590_StatusTypeDef TMC_2590_WriteConfRegisters(
     return set_register_error;
 }
 
-TMC_2590_StatusTypeDef TMC_2590_MoveSteps(TMC_2590_HandleTypeDef *htmc2590, int16_t steps)
+TMC_2590_StatusTypeDef TMC_2590_MoveSteps(TMC_2590_HandleTypeDef *htmc2590, int32_t steps)
 {
     // check tmc2590 handle allocation
     if (htmc2590 == NULL)
@@ -229,6 +229,13 @@ TMC_2590_StatusTypeDef TMC_2590_MoveSteps(TMC_2590_HandleTypeDef *htmc2590, int1
     {
         return TMC_2590_OK;
     }
+
+    DMA_HandleTypeDef *hdma = __get_step_dma(htmc2590);
+
+    // Set to normal if not normal
+    if (hdma != NULL && hdma->Init.Mode != DMA_NORMAL) {
+        TMC_2590_Set_DMA_Mode(htmc2590, DMA_NORMAL);
+   }
 
     // set driver state
     htmc2590->State = TMC_2590_STATE_BUSY;
@@ -280,6 +287,67 @@ TMC_2590_StatusTypeDef TMC_2590_MoveSteps(TMC_2590_HandleTypeDef *htmc2590, int1
     return TMC_2590_OK;
 }
 
+TMC_2590_StatusTypeDef TMC_2590_MoveContinuous(TMC_2590_HandleTypeDef *htmc2590, int8_t direction)
+{
+    // check tmc2590 handle allocation
+    if (htmc2590 == NULL)
+    {
+        return TMC_2590_ERROR;
+    }
+    // check driver state
+    if (htmc2590->State == TMC_2590_STATE_RESET)
+    {
+        // Peripheral is not initialized
+        return TMC_2590_ERROR;
+    }
+
+    if (htmc2590->State == TMC_2590_STATE_BUSY)
+    {
+        return TMC_2590_BUSY;
+    }
+
+    if (htmc2590->State == TMC_2590_STATE_ERROR)
+    {
+        return TMC_2590_ERROR;
+    }
+
+    // short-circuit if steps to move is 0, prevents callback to reset state from never firing
+    if (direction == 0)
+    {
+        return TMC_2590_OK;
+    }
+
+    // Get step DMA
+
+    DMA_HandleTypeDef *hdma = __get_step_dma(htmc2590);
+
+    // Set to circular if not circular
+    if (hdma != NULL && hdma->Init.Mode != DMA_CIRCULAR) {
+    	TMC_2590_Set_DMA_Mode(htmc2590, DMA_CIRCULAR);
+    }
+
+    // set driver state
+    htmc2590->State = TMC_2590_STATE_BUSY;
+
+    // set dir
+	if (((direction < 0) && (!htmc2590->Init.inverted)) || ((direction > 0) && (htmc2590->Init.inverted)))
+	{
+		HAL_GPIO_WritePin(htmc2590->Init.DIR_GPIO_Port, htmc2590->Init.DIR_Pin,
+				GPIO_PIN_RESET);
+	}
+	else
+	{
+		HAL_GPIO_WritePin(htmc2590->Init.DIR_GPIO_Port, htmc2590->Init.DIR_Pin,
+				GPIO_PIN_SET);
+	}
+
+	// Start DMA in circular mode
+
+	HAL_TIM_PWM_Start_DMA(htmc2590->Init.STEP_Tim, htmc2590->Init.STEP_Channel,
+	        (uint32_t*) htmc2590->__pwm_dma_ptr, htmc2590->Init.max_steps);
+	return TMC_2590_OK;
+}
+
 void TMC_2590_Stop(TMC_2590_HandleTypeDef *htmc2590)
 {
     if (htmc2590->State == TMC_2590_STATE_BUSY)
@@ -314,6 +382,16 @@ TMC_2590_StatusTypeDef TMC_2590_SG_Read(TMC_2590_HandleTypeDef *htmc2590)
 void TMC_2590_TIM_PWM_PulseFinishedCallback(TMC_2590_HandleTypeDef *htmc2590,
         TIM_HandleTypeDef *htim)
 {
+	// Do not stop circular mode DMA beyond the max_steps
+	// Or else it will stop when the callback fires
+	DMA_HandleTypeDef *hdma = __get_step_dma(htmc2590);
+	if (hdma != NULL && hdma->Init.Mode == DMA_CIRCULAR)
+	{
+		return;
+	}
+
+	// Stock performance
+
     HAL_TIM_PWM_Stop_DMA(htim, htmc2590->Init.STEP_Channel);
     htmc2590->State = TMC_2590_STATE_READY;
 }
@@ -442,4 +520,76 @@ void __set_drvstatus_struct(TMC_2590_HandleTypeDef *htmc2590, uint8_t *status)
     htmc2590->DrvStatus.unused_bits = (status_word >> 8) & 0x0003;
     htmc2590->DrvStatus.mstep_SGCS_status_diagnostic = (status_word >> 10)
             & 0x03FF;
+}
+
+// Get step DMA instance for changing between standard and circular mode
+
+DMA_HandleTypeDef* __get_step_dma(TMC_2590_HandleTypeDef *htmc2590)
+{
+
+	uint16_t dma_id;
+
+	// Need to get the instance for circular mode, because we need to change a DMA init param
+	// Return the DMA instance we are using (i.e. which timer is controlling the DMA)
+
+	switch(htmc2590->Init.STEP_Channel)
+	{
+		case TIM_CHANNEL_1:
+		{
+			dma_id = TIM_DMA_ID_CC1;
+			break;
+		}
+		case TIM_CHANNEL_2:
+		{
+			dma_id = TIM_DMA_ID_CC2;
+			break;
+		}
+		case TIM_CHANNEL_3:
+		{
+			dma_id = TIM_DMA_ID_CC3;
+			break;
+		}
+		case TIM_CHANNEL_4:
+		{
+			dma_id = TIM_DMA_ID_CC4;
+			break;
+		}
+		default:
+			return NULL;
+	}
+
+	// Return the DMA instance
+
+	return htmc2590->Init.STEP_Tim->hdma[dma_id];
+}
+
+// Setting the DMA mode between normal and circular
+
+void TMC_2590_Set_DMA_Mode(TMC_2590_HandleTypeDef *htmc2590, uint32_t mode)
+{
+	// Get the current DMA instance, so we can edit it directly
+	// First make sure the motor is not busy, and if it is stop it
+	// Stops the PWM dead in its tracks
+
+	if (htmc2590 == NULL) {
+		return;
+	}
+
+	if (TMC_2590_CheckState(htmc2590) == TMC_2590_BUSY) {
+		TMC_2590_Stop(htmc2590);
+	}
+
+	// Now get the stepper DMA
+
+	DMA_HandleTypeDef *hdma = __get_step_dma(htmc2590);
+
+	// Only overwrite if our mode doesn't match.  Abort DMA first, then restart
+
+	if (hdma != NULL && hdma->Init.Mode != mode)
+	{
+		HAL_DMA_Abort(hdma);
+		hdma->Init.Mode = mode;
+		HAL_DMA_Init(hdma);
+	}
+
 }
