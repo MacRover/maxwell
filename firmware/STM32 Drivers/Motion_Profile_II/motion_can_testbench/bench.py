@@ -129,6 +129,13 @@ def main():
                         send_uint8_value(bus=bus, can_id=0x61, device_id=rad_id, value = 0b100)
                     elif j == "0":
                         send_uint8_value(bus=bus, can_id=0x61, device_id=rad_id, value = 0b0)
+                elif (i == "closed loop"):
+                    j = input("1=on, 0=off? ")
+                    if j == "1":
+                        send_uint8_value(bus=bus, can_id=0x61, device_id=rad_id, value = 0b1100)
+                    elif j == "0":
+                        send_uint8_value(bus=bus, can_id=0x61, device_id=rad_id, value = 0b0)
+
                 # elif(i == "eeprom save"):
                 #     send_uint32_value(bus=bus, can_id=0x11, device_id=rad_id, value = 0)
                 # elif(i == "eeprom reload"):

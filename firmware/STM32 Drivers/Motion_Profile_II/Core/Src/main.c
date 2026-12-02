@@ -665,12 +665,16 @@ int main(void)
                     consecutive_encoder_failures = 0;
 
                     //Don't update PID unless we have a new value
-                    PID_Update_BangBang(&pid_1);
+                    PID_Update_RolloverCount(&pid_1);
 
                     // We want to do the profile error stuff
                     // target - actual
                     // pid BangBang covers this for us
-                    motion_profile.ERROR = pid_1.output;
+                    double angle_error = pid_1.__set_point - pid_1.feedback_adj;
+                    
+                    // Convert this to steps, since the motion profile functions are written in steps
+                    // Multiply by 4 for quartersteps (as was done before)
+                    motion_profile.ERROR = angle_error * (double)(STEPS_PER_REVOLUTION * 4.0) / 360.0;
                 }
 
                 // PART 2: THE ACTUAL PROFILE STUFF NOT JUST ENCODER/PID CONFIG
@@ -720,13 +724,7 @@ int main(void)
                             }
 
                             if (TMC_2590_CheckState(&tmc_2590_1) != TMC_2590_BUSY) { // step motor
-                                int16_t signed_steps;
-                                if (target_direction > 0) {
-                                    signed_steps = CONTINUOUS_STEP_COUNT;
-                                } else {
-                                    signed_steps = -CONTINUOUS_STEP_COUNT;
-                                }
-                                rad_status.TMC_STATUS = TMC_2590_MoveSteps(&tmc_2590_1, signed_steps);
+                                rad_status.TMC_STATUS = TMC_2590_MoveContinuous(&tmc_2590_1, target_direction);
                                 current_direction = target_direction;
 
                             }  
